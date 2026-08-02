@@ -1,0 +1,49 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-c286500e1bc006cdd0d8a4e505d8b20051140020",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.12.0"
+  },
+  "userSourceNameMap": {
+    "contracts/OnchainNotebook.sol": "project/contracts/OnchainNotebook.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/OnchainNotebook.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\n\n/// @title 链上记事本\n/// @notice 每个地址可以创建、编辑和删除自己的公开链上笔记。\n/// @dev 所有标题与正文都会永久出现在交易历史中；删除只清理当前合约状态，\n///      不能抹除历史 calldata、归档节点或区块浏览器已经保存的数据。\ncontract OnchainNotebook {\n    uint256 public constant MAX_TITLE_BYTES = 128;\n    uint256 public constant MAX_CONTENT_BYTES = 2048;\n    uint256 public constant MAX_PAGE_SIZE = 50;\n\n    struct Note {\n        uint256 id;\n        address author;\n        string title;\n        string content;\n        uint64 createdAt;\n        uint64 updatedAt;\n    }\n\n    uint256 public nextNoteId = 1;\n    uint256 public totalActiveNotes;\n\n    mapping(uint256 noteId => Note note) private _notes;\n    mapping(address author => uint256[] noteIds) private _authorNoteIds;\n\n    // 保存“数组下标 + 1”。0 同时表示不存在，删除时可 O(1) 定位。\n    mapping(uint256 noteId => uint256 indexPlusOne) private _noteIndexPlusOne;\n\n    event NoteCreated(\n        uint256 indexed noteId,\n        address indexed author,\n        uint64 createdAt\n    );\n    event NoteUpdated(\n        uint256 indexed noteId,\n        address indexed author,\n        uint64 updatedAt\n    );\n    event NoteDeleted(uint256 indexed noteId, address indexed author);\n\n    error EmptyTitle();\n    error TitleTooLong(uint256 actual, uint256 maximum);\n    error ContentTooLong(uint256 actual, uint256 maximum);\n    error NoteNotFound(uint256 noteId);\n    error NotNoteAuthor(uint256 noteId, address caller);\n    error InvalidPageSize(uint256 requested, uint256 maximum);\n    error DirectEthNotAccepted();\n\n    /// @notice 创建一条属于 msg.sender 的新笔记。\n    /// @return noteId 全局唯一、永不复用的笔记 ID。\n    function createNote(\n        string calldata title,\n        string calldata content\n    ) external returns (uint256 noteId) {\n        _validateNote(title, content);\n\n        noteId = nextNoteId;\n        nextNoteId = noteId + 1;\n\n        uint64 timestamp = uint64(block.timestamp);\n        _notes[noteId] = Note({\n            id: noteId,\n            author: msg.sender,\n            title: title,\n            content: content,\n            createdAt: timestamp,\n            updatedAt: timestamp\n        });\n\n        _authorNoteIds[msg.sender].push(noteId);\n        _noteIndexPlusOne[noteId] = _authorNoteIds[msg.sender].length;\n        totalActiveNotes += 1;\n\n        emit NoteCreated(noteId, msg.sender, timestamp);\n    }\n\n    /// @notice 修改自己的笔记。作者和创建时间保持不变。\n    function updateNote(\n        uint256 noteId,\n        string calldata title,\n        string calldata content\n    ) external {\n        Note storage note = _requireOwnedNote(noteId);\n        _validateNote(title, content);\n\n        note.title = title;\n        note.content = content;\n        note.updatedAt = uint64(block.timestamp);\n\n        emit NoteUpdated(noteId, msg.sender, note.updatedAt);\n    }\n\n    /// @notice 删除自己的笔记。\n    /// @dev 使用 swap-and-pop 从作者数组中 O(1) 删除，因此分页顺序可能改变。\n    function deleteNote(uint256 noteId) external {\n        Note storage note = _requireOwnedNote(noteId);\n        address author = note.author;\n\n        uint256[] storage ids = _authorNoteIds[author];\n        uint256 index = _noteIndexPlusOne[noteId] - 1;\n        uint256 lastIndex = ids.length - 1;\n\n        if (index != lastIndex) {\n            uint256 movedNoteId = ids[lastIndex];\n            ids[index] = movedNoteId;\n            _noteIndexPlusOne[movedNoteId] = index + 1;\n        }\n\n        ids.pop();\n        delete _noteIndexPlusOne[noteId];\n        delete _notes[noteId];\n        totalActiveNotes -= 1;\n\n        emit NoteDeleted(noteId, author);\n    }\n\n    /// @notice 按 ID 查询单条仍然存在的笔记。\n    function getNote(uint256 noteId) external view returns (Note memory note) {\n        note = _notes[noteId];\n        if (note.id == 0) revert NoteNotFound(noteId);\n    }\n\n    /// @notice 查询某个作者当前未删除的笔记数量。\n    function noteCount(address author) external view returns (uint256) {\n        return _authorNoteIds[author].length;\n    }\n\n    /// @notice 分页查询指定作者当前未删除的笔记。\n    /// @param offset 从 0 开始的偏移量。\n    /// @param limit 每页数量，必须在 1 到 MAX_PAGE_SIZE 之间。\n    /// @dev 删除会改变数组顺序，前端应按 createdAt/id 自行排序展示。\n    function getNotes(\n        address author,\n        uint256 offset,\n        uint256 limit\n    ) external view returns (Note[] memory notes) {\n        if (limit == 0 || limit > MAX_PAGE_SIZE) {\n            revert InvalidPageSize(limit, MAX_PAGE_SIZE);\n        }\n\n        uint256[] storage ids = _authorNoteIds[author];\n        uint256 total = ids.length;\n        if (offset >= total) return new Note[](0);\n\n        // 先计算剩余量，避免 offset + limit 的理论溢出。\n        uint256 remaining = total - offset;\n        uint256 length = limit < remaining ? limit : remaining;\n        notes = new Note[](length);\n\n        for (uint256 i; i < length; ++i) {\n            notes[i] = _notes[ids[offset + i]];\n        }\n    }\n\n    function _requireOwnedNote(\n        uint256 noteId\n    ) private view returns (Note storage note) {\n        note = _notes[noteId];\n        if (note.id == 0) revert NoteNotFound(noteId);\n        if (note.author != msg.sender) {\n            revert NotNoteAuthor(noteId, msg.sender);\n        }\n    }\n\n    function _validateNote(\n        string calldata title,\n        string calldata content\n    ) private pure {\n        bytes calldata titleBytes = bytes(title);\n        uint256 titleLength = titleBytes.length;\n        if (titleLength == 0) revert EmptyTitle();\n        if (titleLength > MAX_TITLE_BYTES) {\n            revert TitleTooLong(titleLength, MAX_TITLE_BYTES);\n        }\n\n        // 标题长度已限制为 128 bytes，因此该空白检查的 gas 有明确上限。\n        bool onlyAsciiWhitespace = true;\n        for (uint256 i; i < titleLength; ++i) {\n            bytes1 character = titleBytes[i];\n            if (\n                character != 0x20 &&\n                character != 0x09 &&\n                character != 0x0a &&\n                character != 0x0d\n            ) {\n                onlyAsciiWhitespace = false;\n                break;\n            }\n        }\n        if (onlyAsciiWhitespace) revert EmptyTitle();\n\n        uint256 contentLength = bytes(content).length;\n        if (contentLength > MAX_CONTENT_BYTES) {\n            revert ContentTooLong(contentLength, MAX_CONTENT_BYTES);\n        }\n    }\n\n    receive() external payable {\n        revert DirectEthNotAccepted();\n    }\n\n    fallback() external payable {\n        revert DirectEthNotAccepted();\n    }\n}\n"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+artifacts/
+cache/
+coverage/
+typechain-types/
+
+# 本地前端环境变量。VITE_* 会进入浏览器包，仍然不能放私钥。
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Hardhat 本地模拟链部署记录无需提交；Sepolia 部署记录建议保留。
+ignition/deployments/chain-31337/
+
+.DS_Store
+*.log
